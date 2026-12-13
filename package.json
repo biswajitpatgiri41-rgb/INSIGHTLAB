@@ -1,0 +1,16 @@
+{
+  "name": "insightlab",
+  "version": "0.1.0",
+  "private": true,
+  "packageManager": "pnpm@10.12.1",
+  "pnpm": {
+    "overrides": {
+      "postcss": "^8.5.23"
+    }
+  },
+  "scripts": {
+    "dev": "pnpm --filter @insightlab/web dev",
+    "build": "pnpm --filter @insightlab/web build",
+    "lint": "pnpm --filter @insightlab/web lint"
+  }
+}
