@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: insightlab-api
+    runtime: python
+    rootDir: services/api
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn app.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/v1/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: INSIGHTLAB_REQUIRE_AUTH
+        value: "true"
+      - key: SUPABASE_STORAGE_BUCKET
+        value: insightlab-datasets
+      - key: INSIGHTLAB_MAX_UPLOAD_MB
+        value: "50"
+      - key: INSIGHTLAB_MAX_ROWS
+        value: "1000000"
+      - key: INSIGHTLAB_MAX_COLUMNS
+        value: "500"
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_STORAGE_URL
+        sync: false
+      - key: SUPABASE_ANON_KEY
+        sync: false
+      - key: INSIGHTLAB_ALLOWED_ORIGINS
+        sync: false

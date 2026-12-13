@@ -1,4 +1,5 @@
 from fastapi.testclient import TestClient
+import uuid
 
 from app import main
 
@@ -106,6 +107,103 @@ def test_upload_rejects_oversized_file_and_cleans_partial_data(tmp_path, monkeyp
     )
 
     assert response.status_code == 413
+    assert not list(uploads.iterdir())
+    assert not list(metadata.iterdir())
+
+
+def test_cloud_storage_upload_uses_authenticated_tus_protocol(tmp_path, monkeypatch):
+    source = tmp_path / "dataset.csv"
+    source.write_bytes(b"col\nvalue\n")
+    monkeypatch.setattr(main, "SUPABASE_STORAGE_URL", "https://example.storage.supabase.co")
+    monkeypatch.setattr(main, "SUPABASE_ANON_KEY", "publishable-test-key")
+    calls = {"create": 0, "patch": []}
+
+    class FakeResponse:
+        def __init__(self, status_code, headers=None):
+            self.status_code = status_code
+            self.headers = headers or {}
+
+    def fake_post(url, headers, timeout):
+        calls["create"] += 1
+        assert url == "https://example.storage.supabase.co/storage/v1/upload/resumable"
+        assert headers["Tus-Resumable"] == "1.0.0"
+        assert headers["Upload-Length"] == str(source.stat().st_size)
+        assert "bucketName " in headers["Upload-Metadata"]
+        return FakeResponse(201, {"Location": "https://example.storage.supabase.co/storage/v1/upload/resumable/session"})
+
+    def fake_patch(url, headers, content, timeout):
+        calls["patch"].append((url, headers["Upload-Offset"], content))
+        return FakeResponse(204, {"Upload-Offset": str(int(headers["Upload-Offset"]) + len(content))})
+
+    monkeypatch.setattr(main.httpx, "post", fake_post)
+    monkeypatch.setattr(main.httpx, "patch", fake_patch)
+    main._cloud_upload_object(
+        {"id": "7f8e2b8a-6d2c-4a88-9b0e-5b5e6d8f9a10", "token": "test-user-token"},
+        "7f8e2b8a-6d2c-4a88-9b0e-5b5e6d8f9a10/dataset.csv",
+        source,
+    )
+
+    assert calls["create"] == 1
+    assert len(calls["patch"]) == 1
+    assert calls["patch"][0][1] == "0"
+    assert calls["patch"][0][2] == b"col\nvalue\n"
+
+
+def test_production_dataset_routes_reject_requests_without_bearer_auth(monkeypatch):
+    monkeypatch.setattr(main, "AUTH_REQUIRED", True)
+    monkeypatch.setattr(main, "CLOUD_STORAGE_ENABLED", True)
+    client = TestClient(main.app)
+    dataset_id = str(uuid.uuid4())
+
+    responses = [
+        client.get("/api/v1/datasets"),
+        client.post("/api/v1/datasets/upload", files={"file": ("x.csv", b"a\n1\n", "text/csv")}),
+        client.get(f"/api/v1/datasets/{dataset_id}"),
+        client.get(f"/api/v1/datasets/{dataset_id}/preview"),
+        client.delete(f"/api/v1/datasets/{dataset_id}"),
+    ]
+
+    assert [response.status_code for response in responses] == [401, 401, 401, 401, 401]
+
+
+def test_production_auth_verifies_access_token_with_supabase(monkeypatch):
+    monkeypatch.setattr(main, "AUTH_REQUIRED", True)
+    monkeypatch.setattr(main, "CLOUD_STORAGE_ENABLED", True)
+    monkeypatch.setattr(main, "SUPABASE_URL", "https://example.supabase.co")
+    monkeypatch.setattr(main, "SUPABASE_ANON_KEY", "public-test-key")
+
+    class FakeResponse:
+        status_code = 200
+
+        @staticmethod
+        def json():
+            return {"id": "7f8e2b8a-6d2c-4a88-9b0e-5b5e6d8f9a10"}
+
+    def fake_get(url, headers, timeout):
+        assert url == "https://example.supabase.co/auth/v1/user"
+        assert headers["Authorization"] == "Bearer test-access-token"
+        assert headers["apikey"] == "public-test-key"
+        return FakeResponse()
+
+    monkeypatch.setattr(main.httpx, "get", fake_get)
+    user = main.require_user("Bearer test-access-token")
+
+    assert user["id"] == "7f8e2b8a-6d2c-4a88-9b0e-5b5e6d8f9a10"
+    assert user["token"] == "test-access-token"
+
+
+def test_upload_rejects_dataset_over_row_limit_and_cleans_partial_data(tmp_path, monkeypatch):
+    uploads, metadata = _configure_storage(tmp_path, monkeypatch)
+    monkeypatch.setattr(main, "MAX_ROWS", 2)
+    client = TestClient(main.app)
+
+    response = client.post(
+        "/api/v1/datasets/upload",
+        files={"file": ("too-many-rows.csv", b"score\n1\n2\n3\n", "text/csv")},
+    )
+
+    assert response.status_code == 413
+    assert "row processing limit" in response.json()["detail"]
     assert not list(uploads.iterdir())
     assert not list(metadata.iterdir())
 

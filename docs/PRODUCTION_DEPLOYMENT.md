@@ -2,9 +2,9 @@
 
 ## Release status
 
-**BLOCKED — do not deploy the current API publicly.** The API has no authentication or per-user authorization, stores uploads and analysis metadata on a local filesystem, and processes uploads synchronously without rate or compute limits. A Vercel frontend would be public, and the Render API would expose dataset listing, retrieval, preview, upload, and deletion to unauthenticated callers. CORS is not an access-control boundary. Finish the security and persistence work below, pass the release checks, and obtain explicit approval before any production change.
+**BLOCKED — the cloud integration is implemented but not yet provisioned or end-to-end verified.** The application now has Supabase Auth token verification, user-scoped PostgREST/Storage requests, a private bucket/RLS migration, a sign-in/sign-up screen, and a Render blueprint that refuses to start in production without Supabase configuration. Before public release, apply the migration, configure Supabase Auth and provider secrets, verify cross-account isolation against a real project, and complete the remaining resource/rate-limit and background-worker work. Do not deploy until these steps pass.
 
-No Render service manifest is included intentionally: a manifest would make it too easy to deploy the current unsafe API and would not make local disk durable. No deployment URL, credential, or secret is supplied by this runbook.
+The repository includes `render.yaml`, but it contains no credentials. Its `APP_ENV=production` setting causes the API to fail startup if Supabase URL/key configuration is absent; it does not provision a Supabase project or apply SQL migrations.
 
 ## Architecture discovered
 
@@ -12,10 +12,10 @@ No Render service manifest is included intentionally: a manifest would make it t
 - **API:** FastAPI 0.115+ / Uvicorn, Python 3.11+ (validated by the project on Python 3.13), rooted at `services/api`.
 - **Analytics and ingestion:** Polars parses CSV, TSV, XLS/XLSX, JSON, JSONL/NDJSON, and Parquet. Profiling, quality checks, column intelligence, chart recommendations, and upload processing run synchronously in the API process.
 - **Worker and analytics service:** `services/worker` and `services/analytics` are placeholders; there is no queue or separate running worker.
-- **Data:** originals are written below `INSIGHTLAB_DATA_DIR/uploads`; JSON metadata, including preview rows and analysis results, is written below `INSIGHTLAB_DATA_DIR/metadata`. The default is `services/api/data`.
+- **Data:** local development uses `INSIGHTLAB_DATA_DIR`. Production mode requires Supabase Auth and stores originals in the private `insightlab-datasets` bucket and dataset metadata/analysis in `public.datasets`. The browser sends its Supabase access token to the API; the API verifies it with Supabase Auth and uses that user token for RLS-protected database and storage requests. No service-role key is required or used.
 - **Routes:** `GET /api/v1/health`; `POST /api/v1/datasets/upload`; `GET /api/v1/datasets`; `GET /api/v1/datasets/{dataset_id}`; `GET /api/v1/datasets/{dataset_id}/preview`; `DELETE /api/v1/datasets/{dataset_id}`.
-- **Existing deployment config:** there was no `infrastructure/`, `render.yaml`, Vercel config, or GitHub Actions workflow in the initial inspection. This preparation adds `.github/workflows/ci.yml`; no hosting deployment manifest is added. `.gitignore` excludes environment files and `services/api/data/`; this directory currently contains local files and must not be added to a release.
-- **Git:** this folder has no `.git` metadata, so its branch, remotes, tracked status, and uncommitted changes cannot be established. Restore/open the actual Git checkout before creating a release.
+- **Deployment config:** `.github/workflows/ci.yml` runs CI and `render.yaml` describes the API service. Vercel should use `apps/web` as the root directory. `.gitignore` excludes environment files and `services/api/data/`.
+- **Git:** the project is connected to `https://github.com/biswajitpatgiri41-rgb/INSIGHTLAB.git` on `main`. The initial source commit was pushed; subsequent implementation changes still need review, commit, and push.
 
 ## Environment variables
 
@@ -24,12 +24,30 @@ Do not copy a production API origin into source. Keep `.env.example` for local d
 | Variable | Where | Required / behavior |
 | --- | --- | --- |
 | `NEXT_PUBLIC_API_URL` | Vercel → Project → Settings → Environment Variables | Required for frontend-to-API connectivity. Set to the actual HTTPS API origin, with no trailing slash. This is public browser configuration; never put credentials or private keys in any `NEXT_PUBLIC_*` variable. The production frontend no longer falls back to localhost; if unset, it surfaces a configuration error. |
+| `NEXT_PUBLIC_SUPABASE_URL` | Vercel | Required for the browser sign-in flow. Use the Supabase project URL. |
+| `NEXT_PUBLIC_SUPABASE_ANON_KEY` | Vercel | Required browser publishable/anon key. This is designed to be public; database and storage RLS must remain enabled. Never use a service-role/secret key here. |
+| `APP_ENV` | Render | Must be `production`. This enables mandatory authentication and causes startup to fail if Supabase URL/key configuration is missing. |
+| `INSIGHTLAB_REQUIRE_AUTH` | Render | Must be `true`; the Render blueprint sets it. |
+| `SUPABASE_URL` | Render | Required; same project URL as the frontend. |
+| `SUPABASE_STORAGE_URL` | Render | Optional; use the project's direct Storage hostname (`https://<project-ref>.storage.supabase.co`) for large-file transfer performance. If unset, the API uses `SUPABASE_URL`. |
+| `SUPABASE_ANON_KEY` | Render | Required; same publishable/anon key as the frontend. The API uses the caller's bearer token for RLS; do not configure a service-role key. |
+| `SUPABASE_STORAGE_BUCKET` | Render | Must match the private bucket created by the migration; default blueprint value is `insightlab-datasets`. |
 | `INSIGHTLAB_MAX_UPLOAD_MB` | Render → API service → Environment | Optional; defaults to `50`. Set a conservative limit. The current byte cap does not protect against parser CPU/memory amplification or multipart request buffering. |
+| `INSIGHTLAB_MAX_ROWS` / `INSIGHTLAB_MAX_COLUMNS` | Render | Processing limits applied after parsing; defaults are 1,000,000 rows and 500 columns. They do not fully prevent parser memory amplification. |
 | `INSIGHTLAB_ALLOWED_ORIGINS` | Render → API service → Environment | Optional in local development; defaults to localhost origins. In production, set the exact HTTPS Vercel origin(s), comma-separated and without trailing slashes. Never use `*`. |
-| `INSIGHTLAB_DATA_DIR` | Render → API service → Environment | Optional; defaults to `services/api/data`. Do not point this at Render's ephemeral filesystem for user datasets. Only set a path after a durable private-storage implementation is selected and tested. |
+| `INSIGHTLAB_DATA_DIR` | Local API | Local-development storage only. Production mode does not use local disk for dataset persistence. |
 | `PYTHON_VERSION` | Render → API service → Environment | Set to a supported Python 3.13 patch release when creating the service; the project currently documents Python 3.11+ and has been developed on Python 3.13. |
 
-No other backend environment variables are currently read by the application. No database, storage, authentication, or job-queue credentials exist in the current implementation.
+Do not configure a Supabase service-role key. The API deliberately uses the user's access token with the public anon key so PostgreSQL and Storage RLS can enforce the authenticated user's ownership.
+
+## Supabase project setup
+
+1. Create a Supabase project in your own account and keep its database password private.
+2. In the SQL Editor, run `supabase/migrations/202612140001_initial_schema.sql` from this repository. It creates `public.datasets`, enables row-level security, creates owner-only policies, and creates the private `insightlab-datasets` bucket with a 50 MiB object limit.
+3. In Authentication → URL Configuration, set the production Site URL to the Vercel production origin. Add the Vercel preview origin(s) only if you intend to test authentication there.
+4. Configure the email confirmation/sign-in settings you want. The UI supports email/password sign-up and sign-in; if email confirmation is enabled, users must confirm before signing in.
+5. Copy the project URL and publishable/anon key into the Vercel and Render environment variables listed above. Never copy the service-role key into the app.
+6. Test with two separate accounts. Account A must not be able to list, retrieve, preview, or delete Account B's dataset. Verify the same isolation in Storage. Do not accept a release based only on the local mocked auth tests.
 
 ## Checks before any hosting setup
 
@@ -64,12 +82,12 @@ The GitHub Actions workflow added at `.github/workflows/ci.yml` runs a clean pnp
 6. Do not add backend credentials to Vercel, source code, build arguments, or client variables.
 7. Leave the deployment as a preview until the backend security gate, CORS test, smoke tests, and explicit release approval are complete.
 
-## Render setup — blocked until API controls and storage are implemented
+## Render setup — after Supabase migration and configuration
 
-**Do not create or expose a public Render service for the current API.** Once the blockers are resolved:
+The checked-in `render.yaml` can be used as the blueprint after the Supabase migration has been applied. It sets `APP_ENV=production`, mandatory authentication, row/column limits, and asks for the project URL, anon key, and allowed frontend origins as protected values.
 
-1. Create a Python web service from the verified GitHub repository with **Root Directory** `services/api`.
-2. Use Python 3.13 and build command:
+1. In Render, create a Blueprint instance from the verified GitHub repository and review `render.yaml` before applying it.
+2. Confirm the root directory is `services/api`, and use Python 3.13 with build command:
 
    ```sh
    pip install -r requirements.txt
@@ -82,9 +100,9 @@ The GitHub Actions workflow added at `.github/workflows/ci.yml` runs a clean pnp
    ```
 
 4. Set the health-check path to `/api/v1/health`.
-5. Configure `INSIGHTLAB_ALLOWED_ORIGINS` with the exact production Vercel origin. Configure the upload limit and storage variables only after the corresponding security and storage controls are in place.
-6. Do not assume Render's default filesystem survives restarts, deploys, or instance replacement. A Render persistent disk, where available, is a single-service filesystem and does not provide tenant isolation, object-level access control, high availability, or a backup/retention policy. The current API is not designed to use a private object store.
-7. Enable deployment only after all blockers in this document are closed and approval is explicitly given.
+5. Enter `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and the exact `INSIGHTLAB_ALLOWED_ORIGINS` value in Render's protected environment settings.
+6. Confirm the service starts successfully. If Supabase configuration is missing, production startup must fail rather than use local storage.
+7. Do not attach a Render disk for dataset storage; production originals belong in the private Supabase bucket.
 
 ## CORS and health verification
 
@@ -104,7 +122,7 @@ Expect HTTP 200 from health and an allowed-origin response for the configured fr
 
 ## Synthetic production smoke tests
 
-Only run these against an approved, non-production test environment with synthetic data and authentication/authorization already enabled. The current API's dataset routes are public, so do not upload even synthetic data to a public deployment before the gate is cleared.
+Only run these against an approved, non-production test environment with synthetic data and authentication/authorization enabled.
 
 1. Upload a small synthetic CSV with the authenticated test account; confirm the response includes analysis, preview rows, column intelligence, and chart recommendations.
 2. List datasets and confirm only that account's datasets are returned.
@@ -122,32 +140,31 @@ The existing synthetic pytest coverage exercises upload analysis, generated char
 
 | Area | Finding / status |
 | --- | --- |
-| Authentication | **BLOCKED:** none on any API route. |
-| Authorization / ownership / tenant isolation | **BLOCKED:** dataset IDs are UUIDs, not an ownership check; list, retrieve, preview, and delete operate across shared local metadata. UUIDs are not authorization. |
+| Authentication | **IMPLEMENTED, needs live verification:** every dataset route uses Supabase Auth bearer-token verification when `APP_ENV=production`; missing/invalid tokens are rejected. |
+| Authorization / ownership / tenant isolation | **IMPLEMENTED, needs live verification:** production requests use the caller token, the migration adds owner-only RLS policies, and object paths are prefixed by authenticated user ID. Cross-account tests against a real Supabase project remain mandatory. |
 | Upload validation | Extension allowlist and basename normalization exist; parser determines whether supported contents can be read. Client MIME type is not trusted or validated. No robust file-signature/content validation exists. |
-| File size | Streaming code enforces the configured default 50 MiB after FastAPI multipart parsing. It does not limit all request-body buffering before the endpoint. |
+| File size | **Improved:** declared request bodies are rejected before multipart parsing when over the configured limit plus framing allowance; the streamed file-size check remains. Chunked requests still rely on the streamed cap. |
 | Malformed files | Parser exceptions return a generic 422 and remove the partial upload; synthetic malformed CSV regression test is included. Complex workbook/archive edge cases still need hardened parser validation. |
-| CPU / memory exhaustion | **BLOCKED:** synchronous full-file parsing, dataframe profiling, unique counts, row comparisons and correlation calculations have no row/column cap, execution timeout, worker isolation, or resource quota. Compressed/complex files may amplify resource use. |
-| Rate limiting | **BLOCKED:** no API rate limit, concurrency cap, or per-account quota. |
+| CPU / memory exhaustion | **PARTIALLY MITIGATED:** post-parse row/column caps are configurable. Analysis remains synchronous and there is no isolated worker, hard execution timeout, decompression-bomb protection, or per-user compute quota. This remains a release blocker for unrestricted public use. |
+| Rate limiting | **BLOCKED:** no distributed API rate limit, concurrency cap, or per-account quota. Add edge and per-user limits before broad public launch. |
 | CORS | Configurable exact allowlist with localhost defaults; CORS is not authentication. Production origins must be explicitly configured. |
 | Error responses | Parse and processing errors use generic client messages; they avoid exposing parser internals and local paths. Review logging and error handling again after authentication and storage changes. |
 | Secret management | No app secrets are currently required. `.env*` is ignored except `.env.example`; keep real values in provider secret settings. `NEXT_PUBLIC_*` values are public. |
-| File storage | **BLOCKED:** original files and JSON metadata are local filesystem writes. Metadata includes preview values and profiles. No private object storage, encryption policy, backup, lifecycle, or tenant separation exists. Render ephemeral storage is not durable. |
-| Dataset deletion / cleanup | Delete removes the local original and metadata for a UUID, but there is no retention/expiry job, orphan cleanup, audit trail, or object-storage deletion path. |
+| File storage | **IMPLEMENTED, needs live verification:** production mode uses a private Supabase Storage bucket and user-scoped access; local disk is used only outside production. Backup/restore and retention policies still need to be configured and tested. |
+| Dataset deletion / cleanup | Production delete removes the private object and its owner-scoped metadata row. Orphan cleanup, retention jobs, and audit events remain future work. |
 | Dependency vulnerabilities | **READY for the currently resolved dependency sets:** `pnpm audit` initially found four PostCSS advisories; a root override updates the transitive dependency to patched PostCSS 8.5.35, and the final Node audit passed. `pip-audit -r requirements.txt` also reports no known vulnerabilities. Python requirements are range-based, so rerun both scanners in CI and for each release. |
 | Sensitive logging | Current application code does not intentionally log uploaded contents. Confirm hosting/access logs and future exception instrumentation never record file data, preview values, credentials, or tokens. |
 
 ## Recommended production architecture
 
-Implement this as a separate, tested phase without replacing the current local workflow:
+Complete the remaining operational controls without replacing the current local workflow:
 
-1. Add Supabase Auth (or an equivalent OIDC provider) and verify access tokens server-side on every dataset route.
-2. Add Supabase PostgreSQL metadata with a `user_id`/tenant owner on every dataset row; enforce ownership in API queries and PostgreSQL Row Level Security. Never authorize by an unguessable ID alone.
-3. Store originals in a private Supabase Storage bucket or another private object store. Keep bucket access private, authorize every operation on the server, use short-lived signed URLs only when needed, and define encryption, retention, backup, and deletion semantics.
-4. Keep metadata in PostgreSQL; do not store preview records or sensitive dataset contents in broadly readable logs or public frontend environment variables.
-5. Validate size before processing, enforce row/column/decompression limits, inspect actual file format, and use safe parser settings. Add rate limits, per-user quotas, bounded concurrency, and request timeouts at both proxy and app layers.
-6. Move large-file analysis to a queue and isolated background worker with explicit CPU, memory, and wall-clock limits. Persist job state and make retries/idempotency explicit.
-7. Add audit events, monitoring that excludes dataset content, dependency scanning, restore tests, and cross-tenant authorization tests before public access.
+1. Apply the checked-in Supabase migration and verify Auth, PostgreSQL RLS, and private Storage policies against real test accounts.
+2. Configure database backup/restore, object retention, and orphan cleanup.
+3. Keep metadata in PostgreSQL; do not store preview records or sensitive dataset contents in broadly readable logs or public frontend environment variables.
+4. Add distributed rate limits, per-user quotas, bounded concurrency, decompression limits, and request timeouts at both proxy and app layers.
+5. Move large-file analysis to a queue and isolated background worker with explicit CPU, memory, and wall-clock limits. Persist job state and make retries/idempotency explicit.
+6. Add audit events, monitoring that excludes dataset content, dependency scanning, restore tests, and cross-tenant authorization tests before public access.
 
 ## Rollback procedure
 
@@ -160,4 +177,4 @@ After an approved release:
 
 ## Explicit release approval
 
-This preparation does not commit, push, create a hosting project, deploy, or modify any production resource. After the blockers are resolved and checks pass, review the final diff and test results, then give explicit approval before any production-changing action.
+The initial source repository is already pushed. The current Supabase integration and deployment configuration still require review, a new commit/push, a real Supabase project, Render/Vercel project configuration, and live isolation/smoke tests. Do not claim production readiness until those checks pass.

@@ -84,9 +84,15 @@ A high score does not mean a column predicts a target, causes an outcome or is u
 
 ## Local data and privacy
 
-Uploaded files are stored under `services/api/data/uploads/`; analysis metadata is stored under `services/api/data/metadata/`. These paths are ignored by Git. The API currently has no user authentication or per-user authorization and is intended for local development only. Bind it to localhost; do not expose this development service to the public internet.
+When running in local development mode, uploaded files and metadata are stored under `services/api/data/`; these paths are ignored by Git. Local mode is intended for localhost development only. Production mode instead requires authenticated Supabase access and private cloud storage.
 
-Uploads are processed synchronously in the API process. Keep the development file-size limit conservative. Background workers, private object storage, PostgreSQL metadata and authenticated multi-user isolation are not implemented yet.
+Uploads are still processed synchronously in the API process. Keep limits conservative. Background workers, distributed rate limiting, and production compute quotas are not implemented yet.
+
+## Production foundation (in progress)
+
+Production mode (`APP_ENV=production`) requires Supabase URL and anon/publishable key configuration and refuses to start without them. The API verifies Supabase access tokens, uses the caller token for PostgreSQL/Storage Row Level Security, and stores originals in a private `insightlab-datasets` bucket. The frontend includes email/password sign-up and sign-in. Apply `supabase/migrations/202612140001_initial_schema.sql` to a Supabase project before enabling production mode. Never configure a service-role key in the browser or API.
+
+This is not yet a public-launch approval: live Supabase tenant-isolation tests, backup/restore, distributed rate limiting, bounded concurrency, and an isolated background worker are still required. See [the production runbook](docs/PRODUCTION_DEPLOYMENT.md).
 
 ## Tests
 

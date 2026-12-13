@@ -1,6 +1,7 @@
 "use client";
 
-import { ChangeEvent, DragEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ChangeEvent, DragEvent, FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Session } from "@supabase/supabase-js";
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -22,6 +23,7 @@ import {
 import ChartPreview from "@/components/chart-preview";
 import VisualizationStudio2D from "@/components/visualization-studio-2d";
 import VisualizationStudio3D from "@/components/visualization-studio-3d";
+import { authFetch, supabase } from "@/lib/supabase";
 import type { DatasetResult, DatasetSummary } from "@/types/insightlab";
 
 const API_URL = (
@@ -89,6 +91,13 @@ export default function Home() {
   const [colFilter, setColFilter] = useState<string>("all");
   const [tableSearch, setTableSearch] = useState<string>("");
   const [tableLimit, setTableLimit] = useState<number>(20);
+  const [session, setSession] = useState<Session | null>(null);
+  const [authLoading, setAuthLoading] = useState(Boolean(supabase));
+  const [authMode, setAuthMode] = useState<"signin" | "signup">("signin");
+  const [authEmail, setAuthEmail] = useState("");
+  const [authPassword, setAuthPassword] = useState("");
+  const [authBusy, setAuthBusy] = useState(false);
+  const [authMessage, setAuthMessage] = useState("");
 
   const checkHealth = useCallback(async () => {
     const start = performance.now();
@@ -108,7 +117,7 @@ export default function Home() {
 
   const refreshDatasets = useCallback(async () => {
     try {
-      const response = await fetch(apiEndpoint("/api/v1/datasets"));
+      const response = await authFetch(apiEndpoint("/api/v1/datasets"));
       if (!response.ok) throw new Error("Dataset history is unavailable.");
       const payload = (await response.json()) as { items?: DatasetSummary[] };
       setDatasets(payload.items ?? []);
@@ -123,7 +132,7 @@ export default function Home() {
       setSampleRows(fallbackPreview);
       setIsSampled(false);
       try {
-        const res = await fetch(
+        const res = await authFetch(
           apiEndpoint(`/api/v1/datasets/${datasetId}/preview?limit=2500&offset=0&sample=true`),
         );
         if (!res.ok) return;
@@ -144,8 +153,38 @@ export default function Home() {
 
   useEffect(() => {
     void checkHealth();
-    void refreshDatasets();
-  }, [checkHealth, refreshDatasets]);
+  }, [checkHealth]);
+
+  useEffect(() => {
+    if (!supabase) {
+      setAuthLoading(false);
+      void refreshDatasets();
+      return;
+    }
+    let mounted = true;
+    void supabase.auth.getSession().then(({ data, error: sessionError }) => {
+      if (!mounted) return;
+      if (sessionError) setAuthMessage("Could not restore your sign-in session. Please sign in again.");
+      setSession(data.session);
+      setAuthLoading(false);
+    });
+    const { data } = supabase.auth.onAuthStateChange((_event, nextSession) => {
+      setSession(nextSession);
+    });
+    return () => {
+      mounted = false;
+      data.subscription.unsubscribe();
+    };
+  }, [refreshDatasets]);
+
+  useEffect(() => {
+    if (session) void refreshDatasets();
+    if (supabase && !session) {
+      setDatasets([]);
+      setResult(null);
+      setSampleRows([]);
+    }
+  }, [session, refreshDatasets]);
 
   useEffect(() => {
     if (!result) {
@@ -190,6 +229,46 @@ export default function Home() {
     }
   }
 
+  async function submitAuth(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!supabase) return;
+    setAuthBusy(true);
+    setAuthMessage("");
+    try {
+      if (authMode === "signup") {
+        const { data, error: signUpError } = await supabase.auth.signUp({
+          email: authEmail.trim(),
+          password: authPassword,
+        });
+        if (signUpError) throw signUpError;
+        setAuthMessage(
+          data.session
+            ? "Account created. Your workspace is ready."
+            : "Account created. Check your email to confirm your address, then sign in.",
+        );
+        if (!data.session) setAuthMode("signin");
+      } else {
+        const { error: signInError } = await supabase.auth.signInWithPassword({
+          email: authEmail.trim(),
+          password: authPassword,
+        });
+        if (signInError) throw signInError;
+        setAuthPassword("");
+        setAuthMessage("");
+      }
+    } catch (authError) {
+      setAuthMessage(authError instanceof Error ? authError.message : "Authentication failed.");
+    } finally {
+      setAuthBusy(false);
+    }
+  }
+
+  async function signOut() {
+    if (!supabase) return;
+    const { error: signOutError } = await supabase.auth.signOut();
+    if (signOutError) setError("Could not sign out. Please try again.");
+  }
+
   async function analyzeDataset() {
     if (!file) return;
     setLoading(true);
@@ -197,7 +276,7 @@ export default function Home() {
     const body = new FormData();
     body.append("file", file);
     try {
-      const response = await fetch(apiEndpoint("/api/v1/datasets/upload"), { method: "POST", body });
+      const response = await authFetch(apiEndpoint("/api/v1/datasets/upload"), { method: "POST", body });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.detail ?? "The dataset could not be analyzed.");
       const typed = payload as DatasetResult;
@@ -219,7 +298,7 @@ export default function Home() {
     setOpeningId(id);
     setError("");
     try {
-      const response = await fetch(apiEndpoint(`/api/v1/datasets/${id}`));
+      const response = await authFetch(apiEndpoint(`/api/v1/datasets/${id}`));
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.detail ?? "Could not open this dataset.");
       const typed = payload as DatasetResult;
@@ -235,11 +314,11 @@ export default function Home() {
 
   async function deleteDataset(id: string) {
     const confirmed = window.confirm(
-      "Delete this dataset and its local analysis artifacts? This action cannot be undone.",
+      "Delete this dataset and its stored analysis? This action cannot be undone.",
     );
     if (!confirmed) return;
     try {
-      const response = await fetch(apiEndpoint(`/api/v1/datasets/${id}`), { method: "DELETE" });
+      const response = await authFetch(apiEndpoint(`/api/v1/datasets/${id}`), { method: "DELETE" });
       const payload = await response.json();
       if (!response.ok) throw new Error(payload.detail ?? "Could not delete this dataset.");
       if (result?.dataset.id === id) {
@@ -287,6 +366,47 @@ export default function Home() {
   }, [activeRows, tableSearch, tableLimit]);
 
   const completenessRate = quality ? Math.max(0, Math.min(100, 100 - quality.missing_percent)) : 100;
+
+  if (process.env.NODE_ENV === "production" && !supabase) {
+    return (
+      <main className="app-shell" style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
+        <section style={{ maxWidth: 520, padding: 32, border: "1px solid #263344", borderRadius: 18, background: "#0d1521", color: "#e8eef7" }}>
+          <p style={{ color: "#68d5e8", letterSpacing: 2, fontSize: 12 }}>INSIGHTLAB CONFIGURATION</p>
+          <h1 style={{ fontSize: 28, margin: "12px 0" }}>Authentication is not configured</h1>
+          <p style={{ color: "#a9b7c9", lineHeight: 1.6 }}>Set NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY in the frontend deployment before enabling the production workspace.</p>
+        </section>
+      </main>
+    );
+  }
+
+  if (supabase && authLoading) {
+    return <main className="app-shell" style={{ minHeight: "100vh", display: "grid", placeItems: "center", color: "#dbe7f5" }}>Restoring your secure workspace…</main>;
+  }
+
+  if (supabase && !session) {
+    return (
+      <main className="app-shell" style={{ minHeight: "100vh", display: "grid", placeItems: "center", padding: 24 }}>
+        <section style={{ width: "100%", maxWidth: 440, padding: 32, border: "1px solid #263344", borderRadius: 18, background: "#0d1521", color: "#e8eef7", boxShadow: "0 24px 80px #0008" }}>
+          <p style={{ color: "#68d5e8", letterSpacing: 2, fontSize: 12 }}>INSIGHTLAB · SECURE ACCESS</p>
+          <h1 style={{ fontSize: 30, margin: "12px 0 8px" }}>{authMode === "signin" ? "Welcome back" : "Create your workspace"}</h1>
+          <p style={{ color: "#a9b7c9", lineHeight: 1.5, marginBottom: 24 }}>Sign in to securely access your private datasets and analysis.</p>
+          <form onSubmit={submitAuth} style={{ display: "grid", gap: 14 }}>
+            <label style={{ display: "grid", gap: 7, color: "#c6d2e1", fontSize: 13 }}>Email address
+              <input required type="email" autoComplete="email" value={authEmail} onChange={(event) => setAuthEmail(event.target.value)} style={{ padding: 13, borderRadius: 9, border: "1px solid #334155", background: "#111d2c", color: "white" }} />
+            </label>
+            <label style={{ display: "grid", gap: 7, color: "#c6d2e1", fontSize: 13 }}>Password
+              <input required minLength={8} type="password" autoComplete={authMode === "signin" ? "current-password" : "new-password"} value={authPassword} onChange={(event) => setAuthPassword(event.target.value)} style={{ padding: 13, borderRadius: 9, border: "1px solid #334155", background: "#111d2c", color: "white" }} />
+            </label>
+            <button disabled={authBusy} type="submit" style={{ padding: 13, borderRadius: 9, border: 0, background: "#5bd0e4", color: "#07111b", fontWeight: 700, cursor: "pointer" }}>{authBusy ? "Please wait…" : authMode === "signin" ? "Sign in" : "Create account"}</button>
+          </form>
+          {authMessage && <p role="status" style={{ color: "#f5c879", lineHeight: 1.5, marginTop: 16 }}>{authMessage}</p>}
+          <button type="button" onClick={() => { setAuthMode(authMode === "signin" ? "signup" : "signin"); setAuthMessage(""); }} style={{ marginTop: 18, background: "transparent", border: 0, color: "#75d9eb", cursor: "pointer" }}>
+            {authMode === "signin" ? "New to InsightLab? Create an account" : "Already registered? Sign in"}
+          </button>
+        </section>
+      </main>
+    );
+  }
 
   return (
     <main className="app-shell">
@@ -421,6 +541,7 @@ export default function Home() {
               <span className={`status-dot ${apiStatus.online ? "online" : "offline"}`} />
               <span>{apiStatus.online ? "API Connected" : "API Offline"}</span>
             </div>
+            {session && <button type="button" className="topbar-action-btn" onClick={() => void signOut()}>Sign out</button>}
           </div>
         </header>
 

@@ -17,7 +17,7 @@
 2. **Visualization studio:** chart configuration controls, filters, group-by aggregations, saved visualizations and time-series charting.
 3. **Intelligence:** target selection, mutual information, suitable categorical/numeric association tests, model-based and permutation importance, and carefully explained SHAP views.
 4. **Data operations:** previewable transformations, type correction, missing-value strategies, duplicate handling and reproducible operation history.
-5. **Platform services:** Supabase authentication, PostgreSQL metadata, private object storage, background jobs, rate limits and per-user quotas.
+5. **Platform services:** finish live Supabase provisioning and cross-account RLS tests; add background jobs, distributed rate limits, per-user quotas, backup/restore and audit events.
 6. **Professional workflow:** DuckDB SQL workspace, report exports, saved dashboards and dataset versioning.
 7. **AI assistance:** optional natural-language explanations and controlled query generation grounded in deterministic results. Do not send raw dataset contents to an external model by default.
 
@@ -26,4 +26,6 @@
 - Add tests for each supported input format and malformed-file behaviour.
 - Keep all dataset operations bounded by file size, memory and execution time.
 - Verify authorization and tenant isolation before public deployment.
+- Apply the Supabase migration and verify two-account isolation for dataset metadata and private objects.
+- Configure Vercel/Render secrets and run authenticated production smoke tests.
 - Preserve uploaded originals and require explicit approval for destructive transformations.

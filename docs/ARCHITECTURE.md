@@ -17,17 +17,17 @@ FastAPI (services/api)
 Dashboard (interactive tables, SVG/CSS chart previews and findings)
 ```
 
-The API currently performs analysis synchronously for a simple local workflow. Original uploads are stored in `services/api/data/uploads/`; generated analysis metadata and preview rows are stored in `services/api/data/metadata/`.
+In local development, the API performs analysis synchronously and stores originals and metadata under `services/api/data/`. In production (`APP_ENV=production`), dataset routes require a Supabase access token. The API verifies the token with Supabase Auth and forwards the caller's token—not a service-role key—to PostgREST and Storage so row-level security can enforce ownership. Production originals live in the private `insightlab-datasets` bucket; metadata and the analysis JSON live in `public.datasets`.
 
 ## Target production architecture
 
 - **Web:** Next.js, TypeScript and interactive chart components.
-- **API:** FastAPI for authentication-aware request validation and orchestration.
+- **API:** FastAPI verifies Supabase Auth access tokens, enforces request/row/column limits, and orchestrates analysis.
 - **Analytics:** reusable Python package using Polars, DuckDB, NumPy, SciPy and scikit-learn.
 - **Jobs:** Redis-backed queue and isolated workers for long-running analysis.
-- **Metadata:** PostgreSQL; originals and derived files in private object storage.
+- **Metadata:** Supabase PostgreSQL with owner-based RLS; originals in a private Supabase Storage bucket with user-folder policies.
 - **Charts:** versioned JSON chart specifications rendered in the browser.
-- **Security:** authenticated users, server-side ownership checks, quotas, short-lived file links and audit records.
+- **Security:** authenticated users, server-side token verification, PostgreSQL/Storage RLS, upload limits and exact-origin CORS. Distributed quotas, audit records and restore testing remain to be completed.
 
 ## Important metric definitions
 
@@ -41,4 +41,4 @@ The exploration score is not predictive feature importance. Target-based relevan
 
 ## Boundaries and next architectural steps
 
-The current API is local-only: authentication, per-user access control, PostgreSQL, cloud object storage and background workers are not yet implemented. Do not expose it publicly. Before increasing upload limits or supporting multiple users, move analysis into bounded background jobs, isolate dataset ownership, and enforce CPU, memory and execution-time quotas.
+The local-development mode is intentionally unauthenticated and must stay bound to localhost. Production auth/database/storage integration is implemented but requires a real Supabase project, migration application and cross-account verification. Analysis still runs synchronously; distributed rate limits, worker isolation, decompression protection, backup/restore validation and execution-time quotas are not yet implemented. Do not approve unrestricted public use until these release gates pass.
